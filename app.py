@@ -2,16 +2,13 @@ import asyncio
 import concurrent.futures
 import hashlib
 import hmac
-import json
 import subprocess
 import sys
 import uuid
-from pathlib import Path
 
 import streamlit as st
 
 
-DEMO_FILE = Path(__file__).with_name("demo") / "pathlib.json"
 REQUIRED_SECRETS = (
     "SERPER_API_KEY",
     "OPENAI_API_KEY",
@@ -29,54 +26,6 @@ LIVE_DEFAULTS = {
     "search_in_progress": False,
     "last_question": ""
 }
-
-
-def show_demo():
-    st.subheader("Public Demo")
-    st.info("This demo replays saved examples. It does not search the web, run an AI model, or use API credits.")
-    try:
-        sample = json.loads(DEMO_FILE.read_text(encoding="utf-8"))
-        topic = sample["topic"]
-        documents = sample["documents"]
-        examples = {entry["question"]: entry for entry in sample["examples"]}
-        if not topic or not documents or not examples:
-            raise ValueError("Empty demo")
-        if not all(doc["title"] and doc["url"] and doc["markdown"] for doc in documents):
-            raise ValueError("Incomplete sample document")
-        for entry in examples.values():
-            if not entry["answer"] or not entry["citations"] or not all(
-                type(citation) is int and 1 <= citation <= len(documents)
-                for citation in entry["citations"]
-            ):
-                raise ValueError("Invalid sample answer")
-    except (OSError, ValueError, KeyError, TypeError):
-        st.error("The bundled demo could not be loaded. Please try again later.")
-        return
-
-    st.markdown(f"**Sample collection:** {topic}")
-    st.caption("Collected source summaries and curated example answers show how Search2RAG cites evidence.")
-    question = st.selectbox("Choose a sample question", options=list(examples), key="demo_question")
-    example = examples[question]
-    with st.chat_message("assistant"):
-        st.caption("Saved example answer · not generated on this visit")
-        st.markdown(example["answer"])
-        st.markdown("**Supporting sources**")
-        for citation in example["citations"]:
-            doc = documents[citation - 1]
-            st.markdown(f"[{citation}] [{doc['title']}]({doc['url']})")
-
-    for number, doc in enumerate(documents, start=1):
-        with st.expander(f"[{number}] {doc['title']}"):
-            st.markdown(f"[Original source]({doc['url']})")
-            st.markdown(doc["markdown"])
-            st.download_button(
-                "Download sample Markdown",
-                data=f"# {doc['title']}\n\nSource: {doc['url']}\n\n{doc['markdown']}\n",
-                file_name=f"pathlib-source-{number}.md",
-                mime="text/markdown",
-                key=f"demo_document_{number}",
-                on_click="ignore",
-            )
 
 
 def secret_value(name):
@@ -144,18 +93,10 @@ st.set_page_config(
 )
 
 st.title("Search2RAG")
-st.caption("From web research to source-cited answers.")
-mode = st.radio("Research mode", ("Public Demo", "Live Research"), horizontal=True)
-if mode == "Public Demo":
-    show_demo()
-    st.stop()
-
-st.subheader("Live Research")
-st.caption("Search and crawl public sources, index them, and ask questions about the results.")
+st.caption("Search the web, extract documents, and explore knowledge using AI.")
 expected_password = secret_value("APP_PASSWORD")
-if (secret_value("DEMO_ONLY").casefold() == "true"
-        or expected_password in ("", "choose-a-strong-password")):
-    st.info("Live Research is not enabled on this deployment. The Public Demo is still available.")
+if expected_password in ("", "choose-a-strong-password"):
+    st.error("Search2RAG is not configured. Set APP_PASSWORD in Streamlit secrets.")
     st.stop()
 
 password_tag = hashlib.sha256(expected_password.encode()).digest()
@@ -176,12 +117,7 @@ if not hmac.compare_digest(st.session_state.get("live_auth", b""), password_tag)
 
     st.stop()
 
-if st.button("Sign out", key="live_sign_out"):
-    for key in (*LIVE_DEFAULTS, "live_auth", "live_query", "live_question"):
-        st.session_state.pop(key, None)
-    st.rerun()
-
-# The public demo and locked sessions never reach the live dependency imports.
+# Unauthenticated sessions do not load the search dependencies.
 from scraper import MAX_DOCUMENTS, SearchError, google_search, scrape_websites
 from rag import (
     DEFAULT_ANSWER_MODEL,
@@ -196,7 +132,7 @@ from rag import (
 
 missing = missing_secrets(SUPABASE_KEY_NAMES)
 if missing:
-    st.error("Missing Live Research settings: " + ", ".join(missing) + ".")
+    st.error("Missing Streamlit secrets: " + ", ".join(missing) + ".")
     st.stop()
 
 try:
@@ -219,9 +155,9 @@ def prepare_browser():
             timeout=240
         )
     except (OSError, subprocess.TimeoutExpired) as error:
-        raise RAGError("Could not install Chromium for Live Research.") from error
+        raise RAGError("Could not install Chromium for search.") from error
     if completed.returncode != 0:
-        raise RAGError("Could not install Chromium for Live Research.")
+        raise RAGError("Could not install Chromium for search.")
     return True
 
 

@@ -529,79 +529,51 @@ class RateLimitAndAppTests(unittest.TestCase):
         attempts[:] = list(range(2500))
         self.assertFalse(reserve_search(10_000))
 
-    def test_streamlit_app_initializes(self):
+    def test_streamlit_app_opens_directly_to_password(self):
         from streamlit.testing.v1 import AppTest
 
         at = AppTest.from_file(os.path.join(ROOT, "app.py"), default_timeout=15)
+        at.secrets["APP_PASSWORD"] = "testing"
         at.run()
         self.assertFalse(at.exception)
         titles = [str(item.value) for item in at.title]
         self.assertTrue(any("Search2RAG" in title for title in titles))
         self.assertFalse(at.error)
-        self.assertEqual(at.radio[0].value, "Public Demo")
-        self.assertEqual(len(at.selectbox[0].options), 3)
+        self.assertFalse(at.radio)
+        self.assertFalse(at.selectbox)
+        self.assertEqual([field.label for field in at.text_input], ["Enter application password"])
+        self.assertEqual([button.label for button in at.button], ["Continue"])
 
-    def test_public_demo_has_no_live_side_effects_and_isolates_selections(self):
+    def test_unconfigured_password_keeps_search_locked(self):
         from streamlit.testing.v1 import AppTest
 
-        apps = [AppTest.from_file(os.path.join(ROOT, "app.py")) for _ in range(2)]
-        with (patch("rag.initialize_clients") as clients,
-              patch("rag.generate_answer") as generate,
-              patch("scraper.google_search") as search,
-              patch("scraper.scrape_websites") as crawl,
-              patch("subprocess.run") as chromium):
-            for app in apps:
-                # Even incomplete live settings do not prevent the public demo from loading.
-                app.secrets.update(dict(APP_PASSWORD="", OPENAI_API_KEY="", SUPABASE_SECRET_KEY=""))
+        app = AppTest.from_file(os.path.join(ROOT, "app.py"))
+        with patch("rag.initialize_clients") as clients:
+            for password in ("", "choose-a-strong-password"):
+                app.secrets["APP_PASSWORD"] = password
                 app.run()
                 self.assertFalse(app.exception)
-                self.assertFalse(app.error)
-                self.assertEqual(len(app.get("download_button")), 2)
-            apps[0].selectbox[0].select("Does joining paths create a file?").run()
-            self.assertIn("does not create", apps[0].chat_message[0].markdown[0].value)
-            self.assertNotEqual(apps[0].selectbox[0].value, apps[1].selectbox[0].value)
-            for operation in (clients, generate, search, crawl, chromium):
-                operation.assert_not_called()
-
-    def test_demo_asset_failure_is_handled_without_live_fallback(self):
-        from pathlib import Path
-        from streamlit.testing.v1 import AppTest
-
-        read_text = Path.read_text
-
-        def read_file(path, *args, **kwargs):
-            if path.name == "pathlib.json":
-                raise FileNotFoundError
-            return read_text(path, *args, **kwargs)
-
-        app = AppTest.from_file(os.path.join(ROOT, "app.py"))
-        with patch.object(Path, "read_text", read_file), patch("rag.initialize_clients") as clients:
-            app.run()
-            self.assertFalse(app.exception)
-            self.assertIn("could not be loaded", app.error[0].value)
+                self.assertIn("APP_PASSWORD", app.error[0].value)
+                self.assertFalse(app.text_input)
             clients.assert_not_called()
 
-    def test_locked_live_mode_fails_closed(self):
+    def test_incorrect_password_does_not_expose_search(self):
         from streamlit.testing.v1 import AppTest
 
         app = AppTest.from_file(os.path.join(ROOT, "app.py"))
-        app.secrets.update(dict(APP_PASSWORD="testing", DEMO_ONLY=True))
-        with patch("rag.initialize_clients") as clients:
-            app.run()
-            app.radio[0].set_value("Live Research").run()
-            self.assertIn("not enabled", app.info[0].value)
-            self.assertFalse(app.text_input)
-            app.secrets["DEMO_ONLY"] = False
-            app.secrets["APP_PASSWORD"] = "choose-a-strong-password"
-            app.run()
-            self.assertIn("not enabled", app.info[0].value)
-            app.secrets["APP_PASSWORD"] = "testing"
+        app.secrets["APP_PASSWORD"] = "testing"
+        with (patch("rag.initialize_clients") as clients,
+              patch("scraper.google_search") as search,
+              patch("subprocess.run") as chromium):
             app.run()
             self.assertEqual(app.text_input[0].label, "Enter application password")
             app.text_input[0].set_value("incorrect")
             app.button[0].click().run()
             self.assertEqual(app.error[0].value, "Incorrect password.")
+            self.assertEqual([button.label for button in app.button], ["Continue"])
             clients.assert_not_called()
+            search.assert_not_called()
+            chromium.assert_not_called()
 
     def test_live_quota_denial_and_browser_failure_do_not_search(self):
         from streamlit.testing.v1 import AppTest
@@ -616,7 +588,6 @@ class RateLimitAndAppTests(unittest.TestCase):
                                                   SimpleNamespace(returncode=0)]),
               patch("scraper.google_search") as search):
             app.run()
-            app.radio[0].set_value("Live Research").run()
             app.text_input[0].set_value("test")
             app.button[0].click().run()
             for attempt in range(2):
@@ -649,7 +620,7 @@ class RateLimitAndAppTests(unittest.TestCase):
             on_progress(1, 1, results[0], 0)
             return [{**results[0], "markdown": query, "quality": 0.7}], []
 
-        with (patch("rag.initialize_clients", return_value=clients) as initialize,
+        with (patch("rag.initialize_clients", return_value=clients),
               patch("subprocess.run", return_value=SimpleNamespace(returncode=0)),
               patch("scraper.google_search", side_effect=search) as searches,
               patch("scraper.scrape_websites", new=AsyncMock(side_effect=crawl)),
@@ -659,10 +630,13 @@ class RateLimitAndAppTests(unittest.TestCase):
             for app in apps:
                 app.secrets.update(secrets)
                 app.run()
-                app.radio[0].set_value("Live Research").run()
                 app.text_input[0].set_value("test")
                 app.button[0].click().run()
                 self.assertFalse(app.exception)
+                self.assertFalse(app.radio)
+                self.assertEqual(app.text_input[0].label, "What would you like to research?")
+                self.assertEqual([button.label for button in app.button], ["Search and Scrape"])
+            searches.assert_not_called()
             for app, query in zip(apps, ("pizza", "pani puri")):
                 app.text_input[0].set_value(query)
                 next(button for button in app.button if button.label == "Search and Scrape").click().run()
@@ -676,15 +650,8 @@ class RateLimitAndAppTests(unittest.TestCase):
             self.assertFalse(apps[0].exception)
             self.assertEqual(answer.call_args.args[3], first)
             self.assertEqual(apps[1].session_state["messages"], [])
-            before_demo = initialize.call_count
-            apps[0].radio[0].set_value("Public Demo").run()
-            self.assertEqual(initialize.call_count, before_demo)
-            self.assertFalse(apps[0].chat_input)
-            apps[0].radio[0].set_value("Live Research").run()
+            apps[0].run()
             self.assertEqual(apps[0].session_state["run_id"], first)
-            next(button for button in apps[0].button if button.label == "Sign out").click().run()
-            self.assertEqual(apps[0].text_input[0].label, "Enter application password")
-            self.assertNotIn("run_id", apps[0].session_state)
             self.assertEqual(apps[1].session_state["run_id"], second)
         self.assertEqual(searches.call_count, 2)
         self.assertEqual(clients[1].rpc.call_count, 2)

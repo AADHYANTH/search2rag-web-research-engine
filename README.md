@@ -2,25 +2,15 @@
 
 Search2RAG is a Streamlit research app that turns public web pages into source-cited answers. It searches Google through Serper, ranks and scrapes relevant pages with Crawl4AI, stores Markdown and 768-dimensional embeddings in Supabase, and answers questions with OpenAI GPT-6 Luna.
 
-The project is built as a working AI engineering portfolio piece: a public demo that recruiters can open without credentials, and a password-protected live pipeline that uses real search, crawl, indexing, and retrieval.
+The hosted portfolio app uses the same workflow as the local app: enter the application password, then go directly to the search form. Search uses the configured services to find, index, and answer questions about web sources.
 
-**Live Demo:** [Open Search2RAG on Streamlit Community Cloud](https://your-app-name.streamlit.app)  
-*Placeholder. Replace this URL after you publish the app.*
+**Hosted app:** Add the deployment URL here after publishing.
 
 ---
 
 ## What this project does
 
-A visitor can use two modes:
-
-| Mode | Who it is for | What happens |
-| --- | --- | --- |
-| **Public Demo** | Recruiters and anyone browsing the portfolio | Replays saved sample documents and curated answers. No password, no paid APIs, no Chromium, no database. |
-| **Live Research** | The owner, after signing in | Runs the full pipeline: search, source ranking, crawl, Markdown extraction, embeddings, vector storage, retrieval, and cited answers. |
-
-Public Demo is the default. Live Research stays locked unless a real `APP_PASSWORD` is configured and `DEMO_ONLY` is not `true`.
-
-### Live Research pipeline
+### Search and answer pipeline
 
 ```text
 Query
@@ -39,23 +29,12 @@ The app keeps each browser session’s documents and chat history separate. Glob
 
 ## Features
 
-### Public Demo
-
-- Opens without a password or API keys.
-- Shows attributed summaries collected from the Python 3.11 `pathlib` documentation and PEP 428.
-- Lets a visitor choose one of three sample questions, inspect citations, and download the sample Markdown.
-- Clearly labels answers as saved examples, not live model output.
-- Never starts Chromium, never calls Serper or OpenAI, and never touches Supabase.
-
-### Live Research
-
 - Password gate with constant-time comparison.
 - One Serper request per submitted search.
 - Topic-aware source ranking before any page is scraped.
 - Crawl of public HTTP/HTTPS pages only, with robots.txt checks and SSRF protections.
 - Markdown preview, download, source domain, selection reason, and indexed chunk counts.
 - Chat over the current search run, limited to 10 questions.
-- Sign-out that clears the session’s live research state.
 
 ### Source selection
 
@@ -111,7 +90,7 @@ The Python application stays in three files:
 
 | File | Responsibility |
 | --- | --- |
-| `app.py` | Streamlit UI, Public Demo, Live Research gate, session state, and workflow |
+| `app.py` | Streamlit UI, password gate, session state, and search workflow |
 | `scraper.py` | Serper search, URL validation, source ranking, robots checks, and Crawl4AI scraping |
 | `rag.py` | Markdown storage, chunking, embeddings, pgvector retrieval, and answer generation |
 
@@ -119,15 +98,14 @@ Supporting files:
 
 | Path | Purpose |
 | --- | --- |
-| `demo/pathlib.json` | Bundled Public Demo documents and saved example answers |
 | `requirements.txt` | Pinned Python dependencies |
 | `packages.txt` | Linux libraries Chromium needs on a server |
 | `supabase_setup.sql` | Additive database, function, RLS, and storage setup |
-| `.streamlit/secrets.toml.example` | Template for Live Research secrets |
+| `.streamlit/secrets.toml.example` | Template for application secrets |
 | `tests/test_search2rag.py` | Regression tests that do not spend API credits |
 | `.gitignore` | Keeps `.streamlit/secrets.toml` and local virtualenv files out of Git |
 
-External services used by Live Research:
+External services and browser tooling:
 
 - **Serper** — Google organic search results
 - **Crawl4AI + Playwright Chromium** — page fetch and Markdown conversion
@@ -139,12 +117,11 @@ External services used by Live Research:
 ## Requirements
 
 - Python 3.11
-- For Public Demo: the Python packages in `requirements.txt`
-- For Live Research:
-  - Playwright Chromium
-  - A Serper API key
-  - An OpenAI API key with access to `gpt-6-luna` and `text-embedding-3-small`
-  - A Supabase project with the `vector` extension
+- Python packages in `requirements.txt`
+- Playwright Chromium
+- A Serper API key
+- An OpenAI API key with access to `gpt-6-luna` and `text-embedding-3-small`
+- A Supabase project with the `vector` extension
 
 ---
 
@@ -157,18 +134,6 @@ python3.11 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements.txt
 ```
-
-### Run the Public Demo
-
-Demo Mode needs no secrets and no Chromium install:
-
-```bash
-python -m streamlit run app.py
-```
-
-Open [http://localhost:8501](http://localhost:8501). The app starts in **Public Demo**.
-
-### Enable Live Research locally
 
 Install Chromium:
 
@@ -186,18 +151,23 @@ Edit `.streamlit/secrets.toml` with real values. Never commit that file.
 
 For a new Supabase project, open the SQL Editor and run `supabase_setup.sql`. Confirm that the `markdown` storage bucket exists and is private. An existing working project does not need a new migration for the current app.
 
-Restart Streamlit, choose **Live Research**, and sign in with `APP_PASSWORD`.
+Start the app:
+
+```bash
+python -m streamlit run app.py
+```
+
+Open [http://localhost:8501](http://localhost:8501), enter `APP_PASSWORD`, and use **Search and Scrape**.
 
 ---
 
 ## Secrets
 
-Live Research reads secrets from `.streamlit/secrets.toml` locally, or from Streamlit Community Cloud **Advanced settings → Secrets** after deployment.
+The app reads secrets from `.streamlit/secrets.toml` locally, or from Streamlit Community Cloud **Advanced settings → Secrets** during deployment.
 
 | Name | Purpose |
 | --- | --- |
-| `DEMO_ONLY` | Optional. Set to `true` to disable Live Research even if other settings are present |
-| `APP_PASSWORD` | Password for Live Research. Empty, missing, or the example placeholder disables Live Research |
+| `APP_PASSWORD` | Required to unlock search. Empty, missing, or the example placeholder keeps search locked |
 | `SERPER_API_KEY` | Google search through Serper |
 | `OPENAI_API_KEY` | Embeddings and answers |
 | `OPENAI_MODEL` | Optional. Defaults to `gpt-6-luna` |
@@ -243,56 +213,20 @@ Run the local regression suite from the project root with the virtual environmen
 python -m unittest discover -s tests -v
 ```
 
-The suite covers URL validation, Serper limits, source ranking, crawl backfill, Markdown extraction, chunking, embedding dimensions, retrieval filters, the Public Demo, the Live Research password gate, session isolation, and quota or browser-install failures. These tests do not call paid APIs.
+The suite covers URL validation, Serper limits, source ranking, crawl backfill, Markdown extraction, chunking, embedding dimensions, retrieval filters, password-first navigation, session isolation, and quota or browser-install failures. These tests do not call paid APIs.
 
 ---
 
-## Publish the portfolio demo
+## Publish the portfolio app
 
-Use a public Streamlit Community Cloud app for recruiters. Keep Live Research off that public deployment.
+1. Push the repository to GitHub without `.streamlit/secrets.toml`.
+2. Set up Supabase using `supabase_setup.sql` if the project does not already have the required schema.
+3. In [Streamlit Community Cloud](https://share.streamlit.io/), select your repository and branch, set the main file to `app.py`, and choose Python 3.11 in **Advanced settings**.
+4. In **Advanced settings → Secrets**, configure the keys listed above, including a strong `APP_PASSWORD`. If you previously deployed with only `DEMO_ONLY = true`, replace that setting with the required secrets. Keep credentials out of Git and share only the app password with invited visitors.
+5. After deployment, open the URL in a private browser window. Confirm that the password prompt is the first screen, an incorrect password leaves search locked, and the correct password opens **Search and Scrape** directly. Run one search and ask a question to verify the hosted browser and service integrations.
+6. Add the verified URL to your portfolio and to the top of this README.
 
-1. Push the repository to GitHub, including:
-   - `app.py`, `scraper.py`, `rag.py`
-   - `demo/pathlib.json`
-   - `requirements.txt`
-   - `packages.txt`
-   - `README.md`
-2. Do **not** push `.streamlit/secrets.toml`.
-3. Open [Streamlit Community Cloud](https://share.streamlit.io/) and create an app from the repository and branch.
-4. Set the main file to `app.py`.
-5. In **Advanced settings → Python version**, select **3.11**.
-6. In **Advanced settings → Secrets**, set:
-
-   ```toml
-   DEMO_ONLY = true
-   ```
-
-   Do not paste Serper, OpenAI, or Supabase keys into the public app.
-7. Deploy, then open the app in a private browser window.
-8. Confirm that:
-   - Public Demo loads without a password
-   - all three sample questions show citations
-   - a sample Markdown file downloads
-   - Live Research reports that it is not enabled
-9. Replace the Live Demo placeholder at the top of this README with the deployed URL.
-
-The public demo does not need Chromium. `packages.txt` is still useful if you later enable Live Research on a Linux host.
-
----
-
-## Private Live Research deployment
-
-Keep the full pipeline on a separate private deployment.
-
-1. Use the same code.
-2. Put the Live Research secrets in Cloud Secrets, or in `.streamlit/secrets.toml` locally.
-3. Omit `DEMO_ONLY`, or set it to `false`.
-4. Use a strong, unique `APP_PASSWORD`.
-5. Restrict platform-level access. The app password is a simple gate, not a full authentication system.
-
-On the first authorized search, the app installs Playwright Chromium if it is missing.
-
-Playwright 1.66 does not officially support Debian 11. Community Cloud’s dependency docs still reference Debian packages. If a private Cloud deployment cannot launch Chromium, keep the public portfolio app demo-only and run Live Research on a supported host such as Debian 12 or local macOS. Do not downgrade Playwright below Crawl4AI’s minimum just to force compatibility.
+The app prepares Playwright Chromium on the first authorized search. On Linux, `packages.txt` lists browser runtime libraries. If the hosted runtime cannot launch Chromium, use a Playwright-supported host such as Debian 12. The app password is a shared gate, not a per-user authentication system.
 
 ---
 
@@ -305,15 +239,5 @@ Playwright 1.66 does not officially support Debian 11. Community Cloud’s depen
 - Keyword classification can miss synonyms or multilingual pages.
 - Preferred domains, evidence cues, and freshness signals are not fact-checks.
 - Citation checks confirm that numbered references point to retrieved passages. They do not prove that every generated sentence is correct.
-- Public Demo answers are curated examples based on collected source summaries. They are not live RAG output.
 
----
-
-## License and attribution
-
-Public Demo source summaries are derived from:
-
-- [Python 3.11 `pathlib` documentation](https://docs.python.org/3.11/library/pathlib.html)
-- [PEP 428 — The pathlib module](https://peps.python.org/pep-0428/)
-
-Respect the original licenses and site terms when using Live Research to crawl third-party pages.
+Respect the original licenses and site terms when crawling third-party pages.
