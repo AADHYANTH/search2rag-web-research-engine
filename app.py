@@ -2,38 +2,81 @@ import asyncio
 import concurrent.futures
 import hashlib
 import hmac
+import json
 import subprocess
 import sys
 import uuid
+from pathlib import Path
 
 import streamlit as st
-from streamlit.runtime.scriptrunner import add_script_run_ctx, get_script_run_ctx
-
-from scraper import (
-    MAX_DOCUMENTS,
-    SearchError,
-    google_search,
-    scrape_websites
-)
-
-from rag import (
-    DEFAULT_ANSWER_MODEL,
-    RAGError,
-    SUPABASE_KEY_NAMES,
-    generate_answer,
-    index_document,
-    initialize_clients,
-    markdown_body,
-    save_markdown
-)
 
 
+DEMO_FILE = Path(__file__).with_name("demo") / "pathlib.json"
 REQUIRED_SECRETS = (
-    "APP_PASSWORD",
     "SERPER_API_KEY",
     "OPENAI_API_KEY",
     "SUPABASE_URL"
 )
+LIVE_DEFAULTS = {
+    "run_id": None,
+    "documents": [],
+    "search_results": [],
+    "search_report": {},
+    "scraped_count": 0,
+    "messages": [],
+    "total_chunks": 0,
+    "questions": 0,
+    "search_in_progress": False,
+    "last_question": ""
+}
+
+
+def show_demo():
+    st.subheader("Public Demo")
+    st.info("This demo replays saved examples. It does not search the web, run an AI model, or use API credits.")
+    try:
+        sample = json.loads(DEMO_FILE.read_text(encoding="utf-8"))
+        topic = sample["topic"]
+        documents = sample["documents"]
+        examples = {entry["question"]: entry for entry in sample["examples"]}
+        if not topic or not documents or not examples:
+            raise ValueError("Empty demo")
+        if not all(doc["title"] and doc["url"] and doc["markdown"] for doc in documents):
+            raise ValueError("Incomplete sample document")
+        for entry in examples.values():
+            if not entry["answer"] or not entry["citations"] or not all(
+                type(citation) is int and 1 <= citation <= len(documents)
+                for citation in entry["citations"]
+            ):
+                raise ValueError("Invalid sample answer")
+    except (OSError, ValueError, KeyError, TypeError):
+        st.error("The bundled demo could not be loaded. Please try again later.")
+        return
+
+    st.markdown(f"**Sample collection:** {topic}")
+    st.caption("Collected source summaries and curated example answers show how Search2RAG cites evidence.")
+    question = st.selectbox("Choose a sample question", options=list(examples), key="demo_question")
+    example = examples[question]
+    with st.chat_message("assistant"):
+        st.caption("Saved example answer · not generated on this visit")
+        st.markdown(example["answer"])
+        st.markdown("**Supporting sources**")
+        for citation in example["citations"]:
+            doc = documents[citation - 1]
+            st.markdown(f"[{citation}] [{doc['title']}]({doc['url']})")
+
+    for number, doc in enumerate(documents, start=1):
+        with st.expander(f"[{number}] {doc['title']}"):
+            st.markdown(f"[Original source]({doc['url']})")
+            st.markdown(doc["markdown"])
+            st.download_button(
+                "Download sample Markdown",
+                data=f"# {doc['title']}\n\nSource: {doc['url']}\n\n{doc['markdown']}\n",
+                file_name=f"pathlib-source-{number}.md",
+                mime="text/markdown",
+                key=f"demo_document_{number}",
+                on_click="ignore",
+            )
 
 
 def secret_value(name):
@@ -44,13 +87,13 @@ def secret_value(name):
     return str(value).strip() if value else ""
 
 
-def missing_secrets():
+def missing_secrets(supabase_key_names):
     missing = [
         name for name in REQUIRED_SECRETS
         if not secret_value(name)
     ]
 
-    if not any(secret_value(name) for name in SUPABASE_KEY_NAMES):
+    if not any(secret_value(name) for name in supabase_key_names):
         missing.append("SUPABASE_SECRET_KEY")
 
     return missing
@@ -63,6 +106,8 @@ def passwords_match(entered, expected):
 
 
 def run_async(coroutine):
+    from streamlit.runtime.scriptrunner import add_script_run_ctx, get_script_run_ctx
+
     try:
         asyncio.get_running_loop()
     except RuntimeError:
@@ -76,6 +121,8 @@ def run_async(coroutine):
 
 
 def reserve_search_slot(supabase_client):
+    from rag import RAGError
+
     try:
         result = supabase_client.rpc("reserve_search", {}).execute()
     except Exception as error:
@@ -97,22 +144,23 @@ st.set_page_config(
 )
 
 st.title("Search2RAG")
-st.caption(
-    "Search the web, extract documents, "
-    "and explore knowledge using AI."
-)
-
-missing = missing_secrets()
-if missing:
-    st.error(
-        "Missing Streamlit secrets: "
-        + ", ".join(missing)
-        + ". Add them to .streamlit/secrets.toml or the Streamlit Cloud secrets manager."
-    )
+st.caption("From web research to source-cited answers.")
+mode = st.radio("Research mode", ("Public Demo", "Live Research"), horizontal=True)
+if mode == "Public Demo":
+    show_demo()
     st.stop()
 
-if not st.session_state.get("authorized"):
-    with st.form("login"):
+st.subheader("Live Research")
+st.caption("Search and crawl public sources, index them, and ask questions about the results.")
+expected_password = secret_value("APP_PASSWORD")
+if (secret_value("DEMO_ONLY").casefold() == "true"
+        or expected_password in ("", "choose-a-strong-password")):
+    st.info("Live Research is not enabled on this deployment. The Public Demo is still available.")
+    st.stop()
+
+password_tag = hashlib.sha256(expected_password.encode()).digest()
+if not hmac.compare_digest(st.session_state.get("live_auth", b""), password_tag):
+    with st.form("login", clear_on_submit=True):
         password = st.text_input(
             "Enter application password",
             type="password"
@@ -120,12 +168,35 @@ if not st.session_state.get("authorized"):
         submitted = st.form_submit_button("Continue")
 
     if submitted:
-        if passwords_match(password, secret_value("APP_PASSWORD")):
-            st.session_state.authorized = True
+        if passwords_match(password, expected_password):
+            st.session_state.live_auth = password_tag
             st.rerun()
         else:
             st.error("Incorrect password.")
 
+    st.stop()
+
+if st.button("Sign out", key="live_sign_out"):
+    for key in (*LIVE_DEFAULTS, "live_auth", "live_query", "live_question"):
+        st.session_state.pop(key, None)
+    st.rerun()
+
+# The public demo and locked sessions never reach the live dependency imports.
+from scraper import MAX_DOCUMENTS, SearchError, google_search, scrape_websites
+from rag import (
+    DEFAULT_ANSWER_MODEL,
+    RAGError,
+    SUPABASE_KEY_NAMES,
+    generate_answer,
+    index_document,
+    initialize_clients,
+    markdown_body,
+    save_markdown
+)
+
+missing = missing_secrets(SUPABASE_KEY_NAMES)
+if missing:
+    st.error("Missing Live Research settings: " + ", ".join(missing) + ".")
     st.stop()
 
 try:
@@ -140,34 +211,21 @@ except Exception:
 
 @st.cache_resource
 def prepare_browser():
-    completed = subprocess.run(
-        [
-            sys.executable, "-m",
-            "playwright", "install", "chromium"
-        ],
-        check=False,
-        capture_output=True,
-        timeout=240
-    )
+    try:
+        completed = subprocess.run(
+            [sys.executable, "-m", "playwright", "install", "chromium"],
+            check=False,
+            capture_output=True,
+            timeout=240
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise RAGError("Could not install Chromium for Live Research.") from error
     if completed.returncode != 0:
-        raise RuntimeError("Chromium installation failed.")
+        raise RAGError("Could not install Chromium for Live Research.")
     return True
 
 
-defaults = {
-    "run_id": None,
-    "documents": [],
-    "search_results": [],
-    "search_report": {},
-    "scraped_count": 0,
-    "messages": [],
-    "total_chunks": 0,
-    "questions": 0,
-    "search_in_progress": False,
-    "last_question": ""
-}
-
-for key, value in defaults.items():
+for key, value in LIVE_DEFAULTS.items():
     if key not in st.session_state:
         st.session_state[key] = value
 
@@ -175,7 +233,8 @@ with st.form("search_form"):
     query = st.text_input(
         "What would you like to research?",
         placeholder="Example: pani puri",
-        max_chars=250
+        max_chars=250,
+        key="live_query"
     )
     search_clicked = st.form_submit_button(
         "Search and Scrape",
@@ -380,7 +439,7 @@ if st.session_state.total_chunks > 0:
                         st.text(source["content"][:500])
 
     question = st.chat_input(
-        "Ask a question about the scraped data...", max_chars=1200
+        "Ask a question about the scraped data...", max_chars=1200, key="live_question"
     )
 
     if question:
